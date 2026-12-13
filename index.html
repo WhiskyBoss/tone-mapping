@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HDR 色調映射比較 — Tone Mapping</title>
+<meta name="description" content="HDR 色調映射教學比較：程序化高動態場景、Reinhard / ACES / Hable filmic 等算子、曝光控制、分割對照、直方圖與曲線。輻射值為示意單位。">
+<style>
+:root{--bg:#0d1420;--card:#16202f;--card2:#1d2a3d;--ink:#e8f0f8;--mut:#9db4cc;--acc:#ffb347;--acc2:#4fc3f7;--ok:#7ee2a0;--bad:#ff8a80;--line:#2b3d55}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;background:var(--bg);color:var(--ink);line-height:1.65}
+header{padding:20px 16px 8px;max-width:980px;margin:0 auto}
+h1{margin:0 0 4px;font-size:1.65rem}
+.sub{color:var(--mut);margin:0}
+main{max-width:980px;margin:0 auto;padding:8px 16px 24px;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+.card h2{margin:0 0 8px;font-size:1.15rem}
+p{margin:6px 0}
+.mut{color:var(--mut);font-size:.92rem}
+canvas{width:100%;height:auto;display:block;background:#0a0f18;border:1px solid var(--line);border-radius:10px}
+#scene{touch-action:none;cursor:ew-resize}
+.splitwrap{position:relative}
+.tag{position:absolute;top:8px;background:rgba(10,15,24,.72);border:1px solid var(--line);border-radius:999px;padding:2px 12px;font-size:.9rem;pointer-events:none}
+.tag.left{left:8px;color:var(--acc)}
+.tag.right{right:8px;color:var(--acc2)}
+.grid{display:grid;gap:10px}
+@media(min-width:680px){.grid2{grid-template-columns:1fr 1fr}.grid3{grid-template-columns:1fr 1fr 1fr}}
+label.ctl{display:block;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:.95rem}
+label.ctl b{color:var(--acc)}
+input[type=range]{width:100%;accent-color:var(--acc);margin:6px 0 2px}
+select{width:100%;background:#0a0f18;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;font-size:.95rem;margin-top:6px}
+label.chk{display:inline-flex;gap:6px;align-items:center;background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:6px 12px;margin:2px;font-size:.95rem;cursor:pointer}
+input[type=checkbox]{accent-color:var(--acc);width:18px;height:18px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-top:8px}
+.stat{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+.stat b{display:block;font-size:1.05rem;color:var(--acc)}
+.stat span{color:var(--mut);font-size:.85rem}
+table{width:100%;border-collapse:collapse;font-size:.92rem}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:right}
+th:first-child,td:first-child{text-align:left}
+th{background:var(--card2)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:baseline}
+.disclaimer{background:#33161a;border:2px solid var(--bad);border-radius:14px;padding:14px 16px}
+.disclaimer .big{color:var(--bad);font-weight:700}
+code{background:var(--card2);padding:1px 6px;border-radius:6px;font-size:.9em}
+.legend{font-size:.92rem;color:var(--mut)}
+</style>
+</head>
+<body>
+<header>
+<h1>🌅 HDR 色調映射比較 Tone Mapping</h1>
+<p class="sub">程序化 HDR 場景（太陽輻射約 60、球體高光 &gt; 1、天空約 0.1–1.6，皆為示意單位）經不同色調映射算子壓縮到螢幕的 [0,1] 範圍。拖曳畫面或滑桿移動分割線，左右對照兩種算子。</p>
+</header>
+<main>
+
+<section class="card">
+<h2>分割對照（左 A ／ 右 B）</h2>
+<div class="splitwrap">
+<canvas id="scene" width="448" height="280" aria-label="HDR 場景色調映射對照"></canvas>
+<span class="tag left" id="tagA">ACES</span><span class="tag right" id="tagB">Reinhard</span>
+</div>
+<div class="grid grid2" style="margin-top:10px">
+<label class="ctl">左側算子 A<select id="opA"></select></label>
+<label class="ctl">右側算子 B<select id="opB"></select></label>
+</div>
+<div class="grid grid3" style="margin-top:10px">
+<label class="ctl">曝光 <b id="evVal">0.0 EV（×1.00）</b>
+<input type="range" id="ev" min="-4" max="4" step="0.1" value="0"></label>
+<label class="ctl">Reinhard 擴展白點 W <b id="wpVal">4.0</b>
+<input type="range" id="wp" min="1" max="16" step="0.5" value="4"></label>
+<label class="ctl">分割位置 <b id="splitVal">50%</b>
+<input type="range" id="split" min="0" max="100" step="1" value="50"></label>
+</div>
+<label class="chk" style="margin-top:10px"><input type="checkbox" id="gammaChk" checked>顯示 gamma 2.2 編碼（近似 sRGB；純 gamma 算子不重複編碼）</label>
+<div class="stats">
+<div class="stat"><b id="stMax">–</b><span>場景最大亮度（示意單位）</span></div>
+<div class="stat"><b id="stAbove">–</b><span>曝光前亮度 &gt; 1 的像素</span></div>
+<div class="stat"><b id="stMean">–</b><span>平均亮度（曝光前 → A 算子後）</span></div>
+<div class="stat"><b id="stClip">–</b><span>A 算子輸出 ≥ 0.999（截斷）像素</span></div>
+</div>
+<p class="mut">場景內容：漸層天空、太陽圓盤與光暈、四顆彩色球（漫反射＋鏡面高光）、棋盤地面與一條青色自發光燈條。全部由公式即時生成、逐像素計算，非照片、非實測 HDR 資料。</p>
+</section>
+
+<div class="grid grid2">
+<section class="card">
+<h2>亮度直方圖</h2>
+<canvas id="hist" width="460" height="240" aria-label="亮度直方圖"></canvas>
+<p class="legend"><span class="dot" style="background:#4fc3f7"></span>映射前：log₂ 亮度，範圍 −6…+6（每格 0.25 檔）<br>
+<span class="dot" style="background:#ffb347"></span>映射後：左側算子 A 全圖輸出（編碼前），範圍 0…1</p>
+<p class="mut">亮度採 Rec.709 權重 <code>Y = 0.2126R + 0.7152G + 0.0722B</code>。映射前直方圖橫跨約 12 檔（stops），正是 HDR 需要壓縮的原因；好的算子把高光尾巴捲進 1 以內，同時保留暗部層次。</p>
+</section>
+
+<section class="card">
+<h2>算子曲線 f(x)</h2>
+<canvas id="curve" width="460" height="240" aria-label="色調映射曲線"></canvas>
+<p class="legend" id="curveLegend"></p>
+<p class="mut">橫軸為已曝光的輸入亮度 x（0…8），縱軸為輸出（0…1，gamma 編碼前）。虛線為 x = 1：線性截斷在此之後全白；Reinhard 恰好輸出 0.5；ACES 約 0.80（中灰偏亮、對比強）；filmic 有明顯趾部（toe）壓暗陰影。</p>
+</section>
+</div>
+
+<section class="card">
+<h2>算子數值表（含目前曝光）</h2>
+<table>
+<thead><tr><th>算子</th><th>輸入 0.18</th><th>輸入 1</th><th>輸入 4</th><th>輸入 16</th><th>公式（x = 輻射 × 曝光）</th></tr></thead>
+<tbody id="opTable"></tbody>
+</table>
+<p class="mut">0.18 約為 18% 中灰。注意 ACES 與 filmic 在輸入 16 時仍未完全到 1（高光漸進捲落），Reinhard 擴展在 x = W 時恰好為 1，線性截斷與純 gamma 在 x ≥ 1 直接截斷、喪失高光細節。</p>
+</section>
+
+<section class="card">
+<h2>各算子說明</h2>
+<p><strong>線性截斷</strong>：<code>clamp(x, 0, 1)</code>。無壓縮，高光全白、暗部若曝光不足則全黑——HDR 直接顯示的結果。</p>
+<p><strong>Reinhard</strong>：<code>x/(1+x)</code>（Reinhard 等人 2002 的全域算子）。平滑但整體偏灰、對比低，永遠到不了純白。</p>
+<p><strong>Reinhard 擴展</strong>：<code>x(1+x/W²)/(1+x)</code>，白點 W 處輸出恰為 1，可讓最亮處真正變白。</p>
+<p><strong>ACES fitted</strong>：Narkowicz 2015 對 ACES 電影曲線的有理函數擬合 <code>clamp(x(2.51x+0.03)/(x(2.43x+0.59)+0.14))</code>，<strong>是近似擬合、非完整 ACES 流程</strong>（無色彩空間轉換與 RRT/ODT 分工）。遊戲業廣泛使用，對比強、高光捲落自然。</p>
+<p><strong>Filmic（Hable）</strong>：Uncharted 2 的 Hable 曲線，含 2× 曝光偏置並以 f(11.2) 正規化白點；趾部壓暗陰影、肩部壓縮高光。</p>
+<p><strong>純 gamma</strong>：<code>clamp(x,0,1)^(1/2.2)</code>。這其實不是色調映射，只是顯示編碼；x &gt; 1 仍被截斷——本站列入對照，正是要顯示「只做 gamma 不夠」。</p>
+</section>
+
+<footer class="disclaimer">
+<p><span class="big">免責聲明與近似說明：</span>本站場景為程序化生成的教學示意，輻射值為任意示意單位，<strong>非實測 HDR 影像、非任何相機或顯示器的校準數據</strong>。ACES 為 Narkowicz 擬合近似而非完整 ACES；顯示編碼以 gamma 2.2 近似 sRGB（非分段 sRGB 曲線）；實際觀感受你的螢幕亮度、色域與環境光影響。本站僅供教育用途，所有計算都在瀏覽器本機進行。</p>
+</footer>
+</main>
+
+<script>
+"use strict";
+/* ---------- operators (pure) ---------- */
+const clamp01=v=>v<0?0:v>1?1:v;
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+function hableRaw(x){
+  const A=0.15,B=0.50,C=0.10,D=0.20,E=0.02,F=0.30;
+  return ((x*(A*x+C*B)+D*E)/(x*(A*x+B)+D*F))-E/F;
+}
+const HABLE_WHITE=hableRaw(11.2);
+const OPERATORS={
+  linear:{name:"線性截斷 Linear",color:"#e8f0f8",
+    formula:"clamp(x, 0, 1)",
+    fn:(x)=>clamp01(x)},
+  reinhard:{name:"Reinhard",color:"#4fc3f7",
+    formula:"x / (1 + x)",
+    fn:(x)=>x<=0?0:x/(1+x)},
+  reinhardExt:{name:"Reinhard 擴展",color:"#7ee2a0",
+    formula:"x(1 + x/W²) / (1 + x)",
+    fn:(x,W)=>{W=W||4;return x<=0?0:clamp01(x*(1+x/(W*W))/(1+x));}},
+  aces:{name:"ACES fitted",color:"#ffb347",
+    formula:"clamp(x(2.51x+0.03)/(x(2.43x+0.59)+0.14))",
+    fn:(x)=>x<=0?0:clamp01(x*(2.51*x+0.03)/(x*(2.43*x+0.59)+0.14))},
+  filmic:{name:"Filmic (Hable)",color:"#ff8a80",
+    formula:"hable(2x) / hable(11.2)",
+    fn:(x)=>x<=0?0:clamp01(hableRaw(2*x)/HABLE_WHITE)},
+  gamma:{name:"純 gamma 2.2",color:"#c792ea",
+    formula:"clamp(x, 0, 1)^(1/2.2)",
+    fn:(x)=>Math.pow(clamp01(x),1/2.2)}
+};
+const OP_KEYS=Object.keys(OPERATORS);
+function applyOperator(key,radiance,exposure,whitePoint){
+  const op=OPERATORS[key];if(!op)throw new Error("未知算子："+key);
+  return op.fn(Math.max(0,radiance)*exposure,whitePoint);
+}
+const exposureFromEV=ev=>Math.pow(2,ev);
+const luminance=(r,g,b)=>0.2126*r+0.7152*g+0.0722*b;
+function histogram(values,bins,min,max){
+  const counts=new Array(bins).fill(0),span=max-min;
+  for(let i=0;i<values.length;i++){
+    let idx=Math.floor((values[i]-min)/span*bins);
+    if(idx<0)idx=0;if(idx>=bins)idx=bins-1;
+    counts[idx]++;
+  }
+  return counts;
+}
+/* ---------- procedural HDR scene ---------- */
+const SCENE_W=448,SCENE_H=280,SUN={u:0.72,v:0.30,r:0.045,radiance:60};
+const SPHERES=[
+  {u:0.24,v:0.60,r:0.130,albedo:[0.75,0.08,0.06]},
+  {u:0.44,v:0.64,r:0.100,albedo:[0.08,0.65,0.12]},
+  {u:0.60,v:0.58,r:0.085,albedo:[0.08,0.15,0.85]},
+  {u:0.83,v:0.66,r:0.075,albedo:[0.85,0.85,0.85]}
+];
+const LIGHT_DIR=(()=>{const v=[0.55,0.65,0.55],l=Math.hypot(v[0],v[1],v[2]);
+  return [v[0]/l,v[1]/l,v[2]/l];})();
+const SUN_COLOR=[1.0,0.92,0.80];
+function sceneRadiance(u,v,aspect){
+  aspect=aspect||SCENE_W/SCENE_H;
+  const x=u*aspect,y=v;
+  /* spheres first (they occlude sky/ground) */
+  for(const s of SPHERES){
+    const dx=x-s.u*aspect,dy=y-s.v,d2=dx*dx+dy*dy;
+    if(d2<s.r*s.r){
+      const nz=Math.sqrt(s.r*s.r-d2)/s.r;
+      const n=[dx/s.r,-dy/s.r,nz]; /* y up */
+      const diff=Math.max(0,n[0]*LIGHT_DIR[0]+n[1]*LIGHT_DIR[1]+n[2]*LIGHT_DIR[2]);
+      const hx=LIGHT_DIR[0],hy=LIGHT_DIR[1],hz=LIGHT_DIR[2]+1;
+      const hl=Math.hypot(hx,hy,hz);
+      const spec=Math.pow(Math.max(0,(n[0]*hx+n[1]*hy+n[2]*hz)/hl),90)*6;
+      const fres=Math.pow(1-nz,3)*0.35;
+      return [0,1,2].map(i=>s.albedo[i]*(0.22+2.2*diff*SUN_COLOR[i])+
+                            (spec+fres)*SUN_COLOR[i]);
+    }
+  }
+  /* emissive light bar on the horizon */
+  if(u>0.05&&u<0.20&&v>0.640&&v<0.665)return [0.2,6,7];
+  const sunD=Math.hypot(x-SUN.u*aspect,y-SUN.v);
+  if(v>0.68){ /* ground */
+    const depth=(v-0.68)/0.32;
+    const checker=((Math.floor(u*14)+Math.floor(depth*9))%2+2)%2;
+    let base=checker?0.16:0.055;
+    for(const s of SPHERES){ /* fake contact shadow */
+      const ex=(u-s.u)/ (s.r*1.15),ey=(v-(s.v+s.r*0.92))/(s.r*0.30);
+      if(ex*ex+ey*ey<1)base*=0.35;
+    }
+    const streak=3*Math.exp(-Math.pow((u-SUN.u)/0.05,2))*depth;
+    return [base*1.25+streak,base*1.05+streak*0.9,base*0.85+streak*0.7];
+  }
+  /* sky gradient + sun disc/glow */
+  const t=clamp(v/0.68,0,1);
+  const zen=[0.10,0.22,0.70],hor=[1.60,1.05,0.55];
+  const tt=Math.pow(t,1.6);
+  let r=lerp(zen[0],hor[0],tt),g=lerp(zen[1],hor[1],tt),b=lerp(zen[2],hor[2],tt);
+  const glow=6*Math.exp(-sunD*18)+0.8*Math.exp(-sunD*5);
+  r+=glow;g+=glow*0.88;b+=glow*0.66;
+  if(sunD<SUN.r){
+    const edge=clamp((SUN.r-sunD)/0.006,0,1);
+    const s=SUN.radiance*edge;
+    r+=s;g+=s*0.94;b+=s*0.84;
+  }
+  return [r,g,b];
+}
+function lerp(a,b,t){return a+(b-a)*t;}
+function buildScene(w,h){
+  w=w||SCENE_W;h=h||SCENE_H;
+  const buf=new Float32Array(w*h*3),aspect=w/h;
+  for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+    const c=sceneRadiance((i+0.5)/w,(j+0.5)/h,aspect),k=(j*w+i)*3;
+    buf[k]=c[0];buf[k+1]=c[1];buf[k+2]=c[2];
+  }
+  return buf;
+}
+function sceneStats(buf,opKey,exposure,whitePoint){
+  const n=buf.length/3;
+  let maxL=0,sumL=0,above=0,sumOut=0,clipped=0;
+  const lumBefore=new Float32Array(n),lumAfter=new Float32Array(n);
+  for(let i=0;i<n;i++){
+    const r=buf[i*3],g=buf[i*3+1],b=buf[i*3+2];
+    const L=luminance(r,g,b);
+    lumBefore[i]=L;sumL+=L;if(L>maxL)maxL=L;if(L>1)above++;
+    const outL=luminance(applyOperator(opKey,r,exposure,whitePoint),
+                         applyOperator(opKey,g,exposure,whitePoint),
+                         applyOperator(opKey,b,exposure,whitePoint));
+    lumAfter[i]=outL;sumOut+=outL;if(outL>=0.999)clipped++;
+  }
+  return {pixels:n,maxLuminance:maxL,meanLuminance:sumL/n,
+          pctAbove1:above/n*100,meanOut:sumOut/n,pctClipped:clipped/n*100,
+          lumBefore:lumBefore,lumAfter:lumAfter};
+}
+/* ---------- state + rendering ---------- */
+const state={opA:"aces",opB:"reinhard",ev:0,whitePoint:4,split:0.5,gammaEncode:true};
+const sceneBuf=buildScene();
+const $=id=>document.getElementById(id);
+function encode(key,v){
+  if(!state.gammaEncode||key==="gamma")return clamp01(v);
+  return Math.pow(clamp01(v),1/2.2);
+}
+let statsCache={key:"",stats:null};
+function render(){
+  const cv=$("scene");
+  const exposure=exposureFromEV(state.ev);
+  const key=state.opA+"|"+state.ev+"|"+state.whitePoint;
+  const statsChanged=key!==statsCache.key;
+  if(statsChanged)statsCache={key:key,stats:sceneStats(sceneBuf,state.opA,exposure,state.whitePoint)};
+  const stats=statsCache.stats;
+  if(cv&&typeof cv.getContext==="function"){
+    const ctx=cv.getContext("2d");
+    if(ctx&&typeof ImageData!=="undefined"){
+      const w=cv.width,h=cv.height,img=new ImageData(w,h),data=img.data;
+      const splitX=Math.round(state.split*w);
+      for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+        const k=(j*w+i)*3,o=(j*w+i)*4;
+        const key=i<splitX?state.opA:state.opB;
+        for(let ch=0;ch<3;ch++){
+          const mapped=applyOperator(key,sceneBuf[k+ch],exposure,state.whitePoint);
+          data[o+ch]=Math.round(encode(key,mapped)*255);
+        }
+        data[o+3]=255;
+      }
+      ctx.putImageData(img,0,0);
+      if(splitX>0&&splitX<w){
+        ctx.fillStyle="rgba(255,255,255,.85)";ctx.fillRect(splitX-1,0,2,h);
+      }
+    }
+  }
+  $("tagA").textContent=OPERATORS[state.opA].name;
+  $("tagB").textContent=OPERATORS[state.opB].name;
+  $("evVal").textContent=(state.ev>=0?"+":"")+state.ev.toFixed(1)+" EV（×"+exposure.toFixed(2)+"）";
+  $("wpVal").textContent=state.whitePoint.toFixed(1);
+  $("splitVal").textContent=Math.round(state.split*100)+"%";
+  $("stMax").textContent=stats.maxLuminance.toFixed(1);
+  $("stAbove").textContent=stats.pctAbove1.toFixed(1)+"%";
+  $("stMean").textContent=stats.meanLuminance.toFixed(2)+" → "+stats.meanOut.toFixed(3);
+  $("stClip").textContent=stats.pctClipped.toFixed(2)+"%";
+  if(statsChanged){drawHistogram(stats);drawCurve();drawTable(exposure);}
+  return stats;
+}
+function drawHistogram(stats){
+  const cv=$("hist");if(!cv||typeof cv.getContext!=="function")return;
+  const ctx=cv.getContext("2d");if(!ctx)return;
+  const W=cv.width,H=cv.height,pad=28;
+  ctx.clearRect(0,0,W,H);
+  const logVals=Array.from(stats.lumBefore,L=>Math.log2(Math.max(L,1e-6)));
+  const before=histogram(logVals,48,-6,6);
+  const after=histogram(Array.from(stats.lumAfter),48,0,1);
+  const maxB=Math.max.apply(null,before.concat([1]));
+  const maxA=Math.max.apply(null,after.concat([1]));
+  const bw=(W-pad*2)/48;
+  ctx.fillStyle="rgba(79,195,247,.75)";
+  before.forEach((c,i)=>{
+    const bh=(H-pad*2)*Math.sqrt(c/maxB);
+    ctx.fillRect(pad+i*bw,H-pad-bh,Math.max(1,bw-1),bh);
+  });
+  ctx.fillStyle="rgba(255,179,71,.75)";
+  after.forEach((c,i)=>{
+    const bh=(H-pad*2)*Math.sqrt(c/maxA);
+    ctx.fillRect(pad+i*bw,H-pad-bh,Math.max(1,bw-1),bh);
+  });
+  ctx.strokeStyle="#2b3d55";ctx.strokeRect(pad,pad,W-pad*2,H-pad*2);
+  ctx.fillStyle="#9db4cc";ctx.font="12px system-ui,sans-serif";ctx.textAlign="center";
+  ctx.fillText("映射前 log₂ −6",pad+30,H-8);
+  ctx.fillText("+6",W-pad-14,H-8);
+  ctx.fillText("映射後 0…1（平方根高度）",W/2,H-8);
+  ctx.textAlign="left";
+}
+function drawCurve(){
+  const cv=$("curve");if(!cv||typeof cv.getContext!=="function")return;
+  const ctx=cv.getContext("2d");if(!ctx)return;
+  const W=cv.width,H=cv.height,pad=30,xMax=8;
+  ctx.clearRect(0,0,W,H);
+  const X=x=>pad+(W-pad*2)*x/xMax,Y=y=>H-pad-(H-pad*2)*y;
+  ctx.strokeStyle="#2b3d55";ctx.lineWidth=1;
+  for(let gx=0;gx<=xMax;gx+=2){ctx.beginPath();ctx.moveTo(X(gx),pad);ctx.lineTo(X(gx),H-pad);ctx.stroke();}
+  for(let gy=0;gy<=1.001;gy+=0.25){ctx.beginPath();ctx.moveTo(pad,Y(gy));ctx.lineTo(W-pad,Y(gy));ctx.stroke();}
+  ctx.strokeStyle="rgba(255,255,255,.45)";ctx.setLineDash([5,4]);
+  ctx.beginPath();ctx.moveTo(X(1),pad);ctx.lineTo(X(1),H-pad);ctx.stroke();ctx.setLineDash([]);
+  OP_KEYS.forEach(key=>{
+    ctx.strokeStyle=OPERATORS[key].color;ctx.lineWidth=2;ctx.beginPath();
+    for(let i=0;i<=160;i++){
+      const x=xMax*i/160,y=OPERATORS[key].fn(x,state.whitePoint);
+      if(i===0)ctx.moveTo(X(x),Y(y));else ctx.lineTo(X(x),Y(y));
+    }
+    ctx.stroke();
+  });
+  ctx.fillStyle="#9db4cc";ctx.font="12px system-ui,sans-serif";ctx.textAlign="center";
+  ctx.fillText("0",X(0),H-10);ctx.fillText("x=1",X(1),H-10);
+  ctx.fillText("2",X(2),H-10);ctx.fillText("4",X(4),H-10);ctx.fillText("8",X(8),H-10);
+  ctx.fillText("1.0",pad-2,Y(1)+4);
+  ctx.textAlign="left";
+}
+function drawTable(exposure){
+  const tb=$("opTable");if(!tb)return;
+  tb.innerHTML=OP_KEYS.map(key=>{
+    const cells=[0.18,1,4,16].map(v=>
+      "<td>"+applyOperator(key,v,exposure,state.whitePoint).toFixed(3)+"</td>").join("");
+    return "<tr><td><span class='dot' style='background:"+OPERATORS[key].color+"'></span>"+
+      OPERATORS[key].name+"</td>"+cells+"<td style='text-align:left'><code>"+
+      OPERATORS[key].formula+"</code></td></tr>";
+  }).join("");
+}
+/* ---------- controls ---------- */
+function fillSelect(id,val){
+  const sel=$(id);
+  sel.innerHTML=OP_KEYS.map(k=>"<option value='"+k+"'>"+OPERATORS[k].name+"</option>").join("");
+  sel.value=val;
+}
+fillSelect("opA",state.opA);fillSelect("opB",state.opB);
+$("curveLegend").innerHTML=OP_KEYS.map(k=>
+  "<span class='dot' style='background:"+OPERATORS[k].color+"'></span>"+OPERATORS[k].name).join("　");
+$("opA").addEventListener("change",e=>{state.opA=e.target.value;render();});
+$("opB").addEventListener("change",e=>{state.opB=e.target.value;render();});
+$("ev").addEventListener("input",e=>{state.ev=parseFloat(e.target.value);render();});
+$("wp").addEventListener("input",e=>{state.whitePoint=parseFloat(e.target.value);render();});
+$("split").addEventListener("input",e=>{state.split=parseFloat(e.target.value)/100;render();});
+$("gammaChk").addEventListener("change",e=>{state.gammaEncode=e.target.checked;render();});
+const sceneCv=$("scene");
+let dragging=false;
+function splitFromEvent(e){
+  const r=sceneCv.getBoundingClientRect();
+  state.split=clamp((e.clientX-r.left)/Math.max(1,r.width),0,1);
+  $("split").value=Math.round(state.split*100);
+  render();
+}
+if(sceneCv&&sceneCv.addEventListener){
+  sceneCv.addEventListener("pointerdown",e=>{dragging=true;splitFromEvent(e);});
+  sceneCv.addEventListener("pointermove",e=>{if(dragging)splitFromEvent(e);});
+  sceneCv.addEventListener("pointerup",()=>{dragging=false;});
+  sceneCv.addEventListener("pointercancel",()=>{dragging=false;});
+}
+function setExposureEV(ev){state.ev=clamp(ev,-4,4);$("ev").value=state.ev;return render();}
+function setOperators(a,b){
+  if(OPERATORS[a]){state.opA=a;$("opA").value=a;}
+  if(OPERATORS[b]){state.opB=b;$("opB").value=b;}
+  return render();
+}
+render();
+
+window.__app={state:state,OPERATORS:OPERATORS,OP_KEYS:OP_KEYS,
+  applyOperator:applyOperator,exposureFromEV:exposureFromEV,luminance:luminance,
+  histogram:histogram,clamp01:clamp01,hableRaw:hableRaw,HABLE_WHITE:HABLE_WHITE,
+  sceneRadiance:sceneRadiance,buildScene:buildScene,sceneStats:sceneStats,
+  sceneBuf:sceneBuf,SCENE_W:SCENE_W,SCENE_H:SCENE_H,SUN:SUN,SPHERES:SPHERES,
+  render:render,setExposureEV:setExposureEV,setOperators:setOperators,encode:encode};
+</script>
+</body>
+</html>
